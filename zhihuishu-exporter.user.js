@@ -39,6 +39,7 @@
       const u=new URL(url,location.href);
       const kind=u.pathname.split("/").pop();
       if (u.protocol!=="https:" || u.hostname!==host || !endpoints.has(kind)) return;
+      hookState="已收到目标接口响应";
       const response=typeof payload==="string"?JSON.parse(payload):payload;
       if (kind==="getExamTestUserInfo") {
         if (!response || response.code!==0 || !response.data) infoState="试卷信息响应异常";
