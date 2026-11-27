@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         智慧树题目导出
 // @namespace    https://github.com/Annouimo/zhihuishu-exporter
-// @version      0.1.0
+// @version      0.1.1
 // @description  将已提交且允许查看详情的当前试卷导出为离线 HTML
 // @match        https://studentexamcomh5.zhihuishu.com/studentReviewTestOrExam/*
 // @run-at       document-start
@@ -18,17 +18,18 @@
   const review=()=>location.pathname.startsWith("/studentReviewTestOrExam/");
   let route=location.href, session=createSession(), epoch=0, busy=false;
   let panel,status,button;
+  let hookState="正在初始化", infoState="等待试卷信息";
   function sync() {
     if (route!==location.href) {
-      route=location.href; epoch++; session=createSession();
+      route=location.href; epoch++; session=createSession(); infoState="等待试卷信息";
     }
   }
   function render() {
     if (!panel) return;
     const s=session.snapshot();
-    panel.hidden=!review() || !s.allowed;
-    status.textContent="已收集 "+s.items.length+" / "+(s.total||"—")+" 道题";
-    button.disabled=busy || !s.total || !s.items.length;
+    panel.hidden=!review();
+    status.textContent="脚本 v0.1.1 已启动\n监听："+hookState+"\n回顾："+infoState+"\n已收集 "+s.items.length+" / "+(s.total||"—")+" 道题";
+    button.disabled=busy || !s.allowed || !s.total || !s.items.length;
     button.textContent=busy?"正在导出…":"导出 HTML";
   }
   function observe(url, payload, requestEpoch) {
@@ -39,11 +40,22 @@
       const kind=u.pathname.split("/").pop();
       if (u.protocol!=="https:" || u.hostname!==host || !endpoints.has(kind)) return;
       const response=typeof payload==="string"?JSON.parse(payload):payload;
+      if (kind==="getExamTestUserInfo") {
+        if (!response || response.code!==0 || !response.data) infoState="试卷信息响应异常";
+        else {
+          const d=response.data;
+          if (d.submitTime==null || d.submitTime==="") infoState="未确认已提交（提交时间为空）";
+          else if (typeof d.submitTime!=="string") infoState="提交时间格式待确认";
+          else if (Number(d.isAllowShowDetail)!==1) infoState="未开放详情";
+          else infoState="已提交且开放详情";
+        }
+      }
       if (response && response.code===0) session.accept(kind,response.data);
       render();
     } catch (_) { /* Ignore unexpected payloads without touching the site's request. */ }
   }
   // Observe only successful responses from normal page requests; never send question requests.
+  try {
   const originalOpen=page.XMLHttpRequest.prototype.open;
   const originalSend=page.XMLHttpRequest.prototype.send;
   const requests=new WeakMap();
@@ -78,6 +90,8 @@
       return result;
     };
   }
+  hookState="已初始化，等待响应";
+  } catch (_) { hookState="初始化失败"; }
   // All exported HTML is rebuilt with a small safe element allowlist.
   const tags=new Set("p div span br strong b em i u s sub sup ul ol li table thead tbody tr td th blockquote pre code h1 h2 h3 h4 hr".split(" "));
   const imageHost="hike-export.oss-cn-hangzhou.aliyuncs.com";
@@ -162,16 +176,16 @@
     finally {busy=false;imageCache.clear();render();}
   }
   function mount() {
-    if (panel || !document.body) return;
+    if (panel && panel.isConnected || !document.body) return;
     panel=document.createElement("aside");panel.hidden=true;
-    panel.style.cssText="position:fixed;right:16px;bottom:16px;z-index:9999;background:#fff;color:#222;border:1px solid #ddd;border-radius:10px;padding:12px;width:190px;box-shadow:0 4px 16px #0002;font:14px/1.5 system-ui,sans-serif";
-    const label=document.createElement("strong");label.textContent="智慧树题目导出";
-    status=document.createElement("div");status.style.margin="8px 0";
+    panel.style.cssText="position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#fff;color:#222;border:1px solid #ddd;border-radius:10px;padding:12px;width:190px;box-shadow:0 4px 16px #0002;font:14px/1.5 system-ui,sans-serif";
+    const label=document.createElement("strong");label.textContent="智慧树题目导出 · 调试";
+    status=document.createElement("div");status.style.cssText="margin:8px 0;white-space:pre-line;overflow-wrap:anywhere";
     button=document.createElement("button");button.type="button";button.style.cssText="width:100%;padding:7px;border:1px solid #bbb;border-radius:6px;background:#f6f6f6;color:#222;cursor:pointer";button.addEventListener("click",exportHtml);
     panel.append(label,status,button);document.body.append(panel);render();
   }
   if(document.readyState==="loading") document.addEventListener("DOMContentLoaded",mount,{once:true});else mount();
-  setInterval(()=>{sync();render();},500);
+  setInterval(()=>{sync();mount();render();},500);
   addEventListener("pagehide",()=>{epoch++;session=createSession();render();});
 })(function createSession() {
   let allowed=false, showAnswer=false, order=[], questions=new Map(), revision=0;
