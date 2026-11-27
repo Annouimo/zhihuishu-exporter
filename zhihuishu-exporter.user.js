@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         智慧树题目导出
 // @namespace    https://github.com/Annouimo/zhihuishu-exporter
-// @version      0.1.2
-// @description  将已提交且允许查看详情的当前试卷导出为离线 HTML
+// @version      0.1.3
+// @description  将当前知识点练习中正常加载且允许查看的题目导出为离线 HTML
 // @match        https://studentexamcomh5.zhihuishu.com/studentReviewTestOrExam/*
 // @run-at       document-start
 // @grant        unsafeWindow
@@ -23,7 +23,7 @@
       marker.style.cssText="position:fixed;top:10px;right:10px;z-index:2147483647;background:#222;color:#fff;padding:12px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;white-space:pre-line;pointer-events:none";
       document.body.appendChild(marker);
     }
-    marker.textContent="导出器 v0.1.2\n"+stage;
+    marker.textContent="导出器 v0.1.3\n"+stage;
   }
   if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",bootStatus,{once:true});
   else bootStatus();
@@ -48,7 +48,7 @@
     if (!panel) return;
     const s=session.snapshot();
     panel.hidden=!review();
-    status.textContent="脚本 v0.1.2 已启动\n监听："+hookState+"\n回顾："+infoState+"\n已收集 "+s.items.length+" / "+(s.total||"—")+" 道题";
+    status.textContent="脚本 v0.1.3 已启动\n监听："+hookState+"\n回顾："+infoState+"\n已收集 "+s.items.length+" / "+(s.total||"—")+" 道题";
     button.disabled=busy || !s.allowed || !s.total || !s.items.length;
     button.textContent=busy?"正在导出…":"导出 HTML";
   }
@@ -65,10 +65,10 @@
         if (!response || response.code!==0 || !response.data) infoState="试卷信息响应异常";
         else {
           const d=response.data;
-          if (d.submitTime==null || d.submitTime==="") infoState="未确认已提交（提交时间为空）";
-          else if (typeof d.submitTime!=="string") infoState="提交时间格式待确认";
-          else if (Number(d.isAllowShowDetail)!==1) infoState="未开放详情";
-          else infoState="已提交且开放详情";
+          if (Number(d.isAllowShowDetail)!==1) infoState="未开放详情";
+          else if (typeof d.submitTime==="string" && d.submitTime.trim()) infoState="已提交回顾";
+          else if (Number(d.examType)===5) infoState="知识点练习（仅题干和选项）";
+          else infoState="非已确认的知识点练习";
         }
       }
       if (response && response.code===0) session.accept(kind,response.data);
@@ -162,12 +162,12 @@
     if (s.items.length!==s.total && !confirm("当前仅收集 "+s.items.length+"/"+s.total+" 道题，仍要导出？")) return;
     busy=true;render();imageCache.clear();
     try {
-      const doc=document.implementation.createHTMLDocument("智慧树 · 题目回顾");
+      const doc=document.implementation.createHTMLDocument("智慧树 · 练习题目");
       doc.documentElement.lang="zh-CN";
       const meta=doc.createElement("meta");meta.setAttribute("charset","utf-8");doc.head.prepend(meta);
       const csp=doc.createElement("meta");csp.httpEquiv="Content-Security-Policy";csp.content="default-src 'none'; img-src data:; style-src 'unsafe-inline'";doc.head.append(csp);
       const style=doc.createElement("style");style.textContent="body{max-width:800px;margin:32px auto;padding:0 20px;font:16px/1.65 system-ui,sans-serif;color:#222}article{padding:16px 0;border-top:1px solid #ddd}h1,h2{line-height:1.4}h2{font-size:18px}img{max-width:100%;height:auto;vertical-align:middle}li{margin:.4em 0}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px}small{color:#666}@media print{article{break-inside:avoid}}";doc.head.append(style);
-      const h=doc.createElement("h1");h.textContent="智慧树 · 题目回顾";doc.body.append(h);
+      const h=doc.createElement("h1");h.textContent="智慧树 · 练习题目";doc.body.append(h);
       const info=doc.createElement("p");info.textContent="已导出 "+s.items.length+" / "+s.total+" 道题"+(s.items.length!==s.total?"（不完整）":"");doc.body.append(info);
       const report={missing:0};
       for (const {number,question:q} of s.items) {
@@ -190,7 +190,7 @@
       if (epoch!==exportEpoch || !session.snapshot().allowed || session.snapshot().revision!==s.revision) throw new Error("页面或试卷已切换，导出已取消");
       if(report.missing) {const p=doc.createElement("p");p.textContent="注意：有 "+report.missing+" 张图片未能保存，已在原位置标记。";doc.body.prepend(p);}
       const objectUrl=URL.createObjectURL(new Blob(["<!doctype html>\n"+doc.documentElement.outerHTML],{type:"text/html;charset=utf-8"}));
-      const link=document.createElement("a");link.href=objectUrl;link.download="zhihuishu-review-"+new Date().toISOString().slice(0,10)+".html";
+      const link=document.createElement("a");link.href=objectUrl;link.download="zhihuishu-practice-"+new Date().toISOString().slice(0,10)+".html";
       document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(objectUrl),30000);
       if(report.missing) alert("导出完成，但 "+report.missing+" 张图片未能保存。");
     } catch(e) {alert("导出失败："+e.message);}
@@ -217,9 +217,13 @@
     accept(kind, data) {
       if (!data || typeof data !== "object") return;
       if (kind==="getExamTestUserInfo") {
-        allowed=typeof data.submitTime==="string" && !!data.submitTime.trim() &&
-          Number(data.isAllowShowDetail)===1;
-        showAnswer=allowed && Number(data.isLookAnswer)===1;
+        const submitted=typeof data.submitTime==="string" && !!data.submitTime.trim();
+        const practice=Number(data.examType)===5;
+        const nextAllowed=Number(data.isAllowShowDetail)===1 && (submitted || practice);
+        const nextShowAnswer=nextAllowed && submitted && Number(data.isLookAnswer)===1;
+        if (nextAllowed!==allowed || nextShowAnswer!==showAnswer) { revision++; questions.clear(); }
+        allowed=nextAllowed;
+        showAnswer=nextShowAnswer;
         if (!allowed) { revision++; order=[]; questions.clear(); }
         return;
       }
