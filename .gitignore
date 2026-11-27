@@ -1,0 +1,15 @@
+# Private captures and local exports
+*.har
+*.har.gz
+*.har.zip
+*.html
+*.json
+*.log
+.env
+.env.*
+cookies*
+tokens*
+exports/
+captures/
+private/
+.DS_Store
