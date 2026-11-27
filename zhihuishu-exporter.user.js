@@ -152,7 +152,7 @@
         doc.body.append(a);
       }
       sync();
-      if (epoch!==exportEpoch || !session.snapshot().allowed) throw new Error("页面已切换，导出已取消");
+      if (epoch!==exportEpoch || !session.snapshot().allowed || session.snapshot().revision!==s.revision) throw new Error("页面或试卷已切换，导出已取消");
       if(report.missing) {const p=doc.createElement("p");p.textContent="注意：有 "+report.missing+" 张图片未能保存，已在原位置标记。";doc.body.prepend(p);}
       const objectUrl=URL.createObjectURL(new Blob(["<!doctype html>\n"+doc.documentElement.outerHTML],{type:"text/html;charset=utf-8"}));
       const link=document.createElement("a");link.href=objectUrl;link.download="zhihuishu-review-"+new Date().toISOString().slice(0,10)+".html";
@@ -174,7 +174,7 @@
   setInterval(()=>{sync();render();},500);
   addEventListener("pagehide",()=>{epoch++;session=createSession();render();});
 })(function createSession() {
-  let allowed=false, showAnswer=false, order=[], questions=new Map();
+  let allowed=false, showAnswer=false, order=[], questions=new Map(), revision=0;
   return {
     accept(kind, data) {
       if (!data || typeof data !== "object") return;
@@ -182,7 +182,7 @@
         allowed=typeof data.submitTime==="string" && !!data.submitTime.trim() &&
           Number(data.isAllowShowDetail)===1;
         showAnswer=allowed && Number(data.isLookAnswer)===1;
-        if (!allowed) { order=[]; questions.clear(); }
+        if (!allowed) { revision++; order=[]; questions.clear(); }
         return;
       }
       if (!allowed) return;
@@ -194,9 +194,9 @@
           .map(q=>String(q.questionId));
         if (!next.length || new Set(next).size!==next.length || next.includes("undefined") ||
             Number(data.questionCount)!==next.length) {
-          order=[]; questions.clear(); return;
+          revision++; order=[]; questions.clear(); return;
         }
-        if (JSON.stringify(next)!==JSON.stringify(order)) questions.clear();
+        if (JSON.stringify(next)!==JSON.stringify(order)) { revision++; questions.clear(); }
         order=next;
       } else if (kind==="getExamQuestionInfo") {
         const id=String(data.id);
@@ -208,6 +208,6 @@
           analysis:showAnswer && typeof data.analysisVo==="string"?data.analysisVo:""});
       }
     },
-    snapshot() {return {allowed,total:order.length,items:order.map((id,i)=>({number:i+1,question:questions.get(id)})).filter(x=>x.question)};}
+    snapshot() {return {allowed,revision,total:order.length,items:order.map((id,i)=>({number:i+1,question:questions.get(id)})).filter(x=>x.question)};}
   };
 });
