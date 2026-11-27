@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         智慧树题目导出
 // @namespace    https://github.com/Annouimo/zhihuishu-exporter
-// @version      0.1.1
+// @version      0.1.2
 // @description  将已提交且允许查看详情的当前试卷导出为离线 HTML
 // @match        https://studentexamcomh5.zhihuishu.com/studentReviewTestOrExam/*
 // @run-at       document-start
@@ -10,6 +10,26 @@
 // @connect      hike-export.oss-cn-hangzhou.aliyuncs.com
 // ==/UserScript==
 
+(function bootstrap() {
+  "use strict";
+  let stage="入口已执行", marker;
+  function bootStatus() {
+    if (!document.body || document.querySelector('[data-zhs-exporter-panel]')) {
+      if (marker) marker.remove();
+      return;
+    }
+    if (!marker || !marker.isConnected) {
+      marker=document.createElement("div");
+      marker.style.cssText="position:fixed;top:10px;right:10px;z-index:2147483647;background:#222;color:#fff;padding:12px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;white-space:pre-line;pointer-events:none";
+      document.body.appendChild(marker);
+    }
+    marker.textContent="导出器 v0.1.2\n"+stage;
+  }
+  if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",bootStatus,{once:true});
+  else bootStatus();
+  setInterval(bootStatus,500);
+  try {
+    stage="正在执行主程序";
 (function run(createSession) {
   "use strict";
   const page=unsafeWindow;
@@ -28,7 +48,7 @@
     if (!panel) return;
     const s=session.snapshot();
     panel.hidden=!review();
-    status.textContent="脚本 v0.1.1 已启动\n监听："+hookState+"\n回顾："+infoState+"\n已收集 "+s.items.length+" / "+(s.total||"—")+" 道题";
+    status.textContent="脚本 v0.1.2 已启动\n监听："+hookState+"\n回顾："+infoState+"\n已收集 "+s.items.length+" / "+(s.total||"—")+" 道题";
     button.disabled=busy || !s.allowed || !s.total || !s.items.length;
     button.textContent=busy?"正在导出…":"导出 HTML";
   }
@@ -178,15 +198,18 @@
   }
   function mount() {
     if (panel && panel.isConnected || !document.body) return;
-    panel=document.createElement("aside");panel.hidden=true;
-    panel.style.cssText="position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#fff;color:#222;border:1px solid #ddd;border-radius:10px;padding:12px;width:190px;box-shadow:0 4px 16px #0002;font:14px/1.5 system-ui,sans-serif";
+    panel=document.createElement("aside");panel.dataset.zhsExporterPanel="true";panel.hidden=true;
+    panel.style.cssText="position:fixed;right:10px;top:10px;bottom:auto;z-index:2147483647;background:#fff;color:#222;border:1px solid #ddd;border-radius:10px;padding:12px;width:190px;box-shadow:0 4px 16px #0002;font:14px/1.5 system-ui,sans-serif";
     const label=document.createElement("strong");label.textContent="智慧树题目导出 · 调试";
     status=document.createElement("div");status.style.cssText="margin:8px 0;white-space:pre-line;overflow-wrap:anywhere";
     button=document.createElement("button");button.type="button";button.style.cssText="width:100%;padding:7px;border:1px solid #bbb;border-radius:6px;background:#f6f6f6;color:#222;cursor:pointer";button.addEventListener("click",exportHtml);
-    panel.append(label,status,button);document.body.append(panel);render();
+    panel.append(label,status,button);document.body.append(panel);render();bootStatus();
   }
-  if(document.readyState==="loading") document.addEventListener("DOMContentLoaded",mount,{once:true});else mount();
-  setInterval(()=>{sync();mount();render();},500);
+  function safeMount() {
+    try { sync(); mount(); render(); } catch (_) { if(panel) { panel.remove(); panel=undefined; } stage="面板挂载失败"; bootStatus(); }
+  }
+  if(document.readyState==="loading") document.addEventListener("DOMContentLoaded",safeMount,{once:true});else safeMount();
+  setInterval(safeMount,500);
   addEventListener("pagehide",()=>{epoch++;session=createSession();render();});
 })(function createSession() {
   let allowed=false, showAnswer=false, order=[], questions=new Map(), revision=0;
@@ -226,3 +249,9 @@
     snapshot() {return {allowed,revision,total:order.length,items:order.map((id,i)=>({number:i+1,question:questions.get(id)})).filter(x=>x.question)};}
   };
 });
+    stage="主程序已初始化，等待面板挂载";
+  } catch (error) {
+    stage="主程序初始化异常："+(error && error.name || "Error");
+  }
+  bootStatus();
+})();
