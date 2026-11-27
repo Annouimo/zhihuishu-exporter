@@ -1,0 +1,213 @@
+// ==UserScript==
+// @name         智慧树题目导出
+// @namespace    https://github.com/Annouimo/zhihuishu-exporter
+// @version      0.1.0
+// @description  将已提交且允许查看详情的当前试卷导出为离线 HTML
+// @match        https://studentexamcomh5.zhihuishu.com/studentReviewTestOrExam/*
+// @run-at       document-start
+// @grant        unsafeWindow
+// @grant        GM_xmlhttpRequest
+// @connect      hike-export.oss-cn-hangzhou.aliyuncs.com
+// ==/UserScript==
+
+(function run(createSession) {
+  "use strict";
+  const page=unsafeWindow;
+  const host="studentexamtest.zhihuishu.com";
+  const endpoints=new Set(["getExamTestUserInfo","getExamSheetInfo","getExamQuestionInfo"]);
+  const review=()=>location.pathname.startsWith("/studentReviewTestOrExam/");
+  let route=location.href, session=createSession(), epoch=0, busy=false;
+  let panel,status,button;
+  function sync() {
+    if (route!==location.href) {
+      route=location.href; epoch++; session=createSession();
+    }
+  }
+  function render() {
+    if (!panel) return;
+    const s=session.snapshot();
+    panel.hidden=!review() || !s.allowed;
+    status.textContent="已收集 "+s.items.length+" / "+(s.total||"—")+" 道题";
+    button.disabled=busy || !s.total || !s.items.length;
+    button.textContent=busy?"正在导出…":"导出 HTML";
+  }
+  function observe(url, payload, requestEpoch) {
+    sync();
+    if (epoch!==requestEpoch || !review()) return;
+    try {
+      const u=new URL(url,location.href);
+      const kind=u.pathname.split("/").pop();
+      if (u.protocol!=="https:" || u.hostname!==host || !endpoints.has(kind)) return;
+      const response=typeof payload==="string"?JSON.parse(payload):payload;
+      if (response && response.code===0) session.accept(kind,response.data);
+      render();
+    } catch (_) { /* Ignore unexpected payloads without touching the site's request. */ }
+  }
+  // Observe only successful responses from normal page requests; never send question requests.
+  const originalOpen=page.XMLHttpRequest.prototype.open;
+  const originalSend=page.XMLHttpRequest.prototype.send;
+  const requests=new WeakMap();
+  page.XMLHttpRequest.prototype.open=function(method,url,...rest) {
+    const result=Reflect.apply(originalOpen,this,[method,url,...rest]);
+    sync(); requests.set(this,{url:String(url),epoch});
+    return result;
+  };
+  page.XMLHttpRequest.prototype.send=function(...args) {
+    const req=requests.get(this);
+    if (req) this.addEventListener("load",()=>{
+      try {
+        if (this.status>=200 && this.status<300) observe(this.responseURL||req.url,
+          this.responseType==="json"?this.response:this.responseText,req.epoch);
+      } catch (_) {}
+    },{once:true});
+    return Reflect.apply(originalSend,this,args);
+  };
+  if (typeof page.fetch==="function") {
+    const originalFetch=page.fetch;
+    page.fetch=function(...args) {
+      sync(); const requestEpoch=epoch;
+      const result=Reflect.apply(originalFetch,this,args);
+      result.then(response=>{
+        try {
+          const u=new URL(response.url);
+          if (response.ok && u.hostname===host && endpoints.has(u.pathname.split("/").pop())) {
+            response.clone().json().then(data=>observe(response.url,data,requestEpoch)).catch(()=>{});
+          }
+        } catch (_) {}
+      },()=>{});
+      return result;
+    };
+  }
+  // All exported HTML is rebuilt with a small safe element allowlist.
+  const tags=new Set("p div span br strong b em i u s sub sup ul ol li table thead tbody tr td th blockquote pre code h1 h2 h3 h4 hr".split(" "));
+  const imageHost="hike-export.oss-cn-hangzhou.aliyuncs.com";
+  const imageCache=new Map();
+  function safeImage(src) {
+    if (/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(src)) return Promise.resolve(src);
+    let u;
+    try {u=new URL(src,location.href);} catch (_) {return Promise.resolve(null);}
+    if (u.protocol!=="https:" || u.hostname!==imageHost || u.username || u.password) return Promise.resolve(null);
+    if (!imageCache.has(u.href)) imageCache.set(u.href,new Promise(resolve=>{
+      try {
+        GM_xmlhttpRequest({method:"GET",url:u.href,anonymous:true,responseType:"blob",timeout:12000,
+          onload(r) {
+            if (r.status!==200 || !r.response || !/^image\/(?:png|jpeg|gif|webp)$/i.test(r.response.type) || r.response.size>10*1024*1024) return resolve(null);
+            try { if (new URL(r.finalUrl||u.href).hostname!==imageHost) return resolve(null); } catch (_) {return resolve(null);}
+            const reader=new FileReader();
+            reader.onload=()=>resolve(typeof reader.result==="string"?reader.result:null);
+            reader.onerror=()=>resolve(null); reader.readAsDataURL(r.response);
+          },onerror:()=>resolve(null),ontimeout:()=>resolve(null),onabort:()=>resolve(null)});
+      } catch (_) {resolve(null);}
+    }));
+    return imageCache.get(u.href);
+  }
+  async function copyContent(html, parent, report) {
+    const template=document.createElement("template");
+    template.innerHTML=html;
+    async function copy(node,target) {
+      if (node.nodeType===3) {target.append(document.createTextNode(node.textContent));return;}
+      if (node.nodeType!==1) return;
+      const tag=node.localName;
+      if (tag==="img") {
+        const data=await safeImage(node.getAttribute("src")||"");
+        if (!data) {report.missing++;target.append(document.createTextNode("[图片未能保存]"));return;}
+        const img=document.createElement("img");img.src=data;img.alt=node.getAttribute("alt")||"题目图片";
+        target.append(img);return;
+      }
+      if (["script","style","iframe","object","embed","svg","math","form","input","button","video","audio","link","meta","template"].includes(tag)) return;
+      const dest=tags.has(tag)?document.createElement(tag):target;
+      if (dest!==target) target.append(dest);
+      for (const child of node.childNodes) await copy(child,dest);
+    }
+    for (const node of template.content.childNodes) await copy(node,parent);
+  }
+  async function exportHtml() {
+    sync(); const s=session.snapshot(), exportEpoch=epoch;
+    if (busy || !review() || !s.allowed || !s.items.length) return;
+    if (s.items.length!==s.total && !confirm("当前仅收集 "+s.items.length+"/"+s.total+" 道题，仍要导出？")) return;
+    busy=true;render();imageCache.clear();
+    try {
+      const doc=document.implementation.createHTMLDocument("智慧树 · 题目回顾");
+      doc.documentElement.lang="zh-CN";
+      const meta=doc.createElement("meta");meta.setAttribute("charset","utf-8");doc.head.prepend(meta);
+      const csp=doc.createElement("meta");csp.httpEquiv="Content-Security-Policy";csp.content="default-src 'none'; img-src data:; style-src 'unsafe-inline'";doc.head.append(csp);
+      const style=doc.createElement("style");style.textContent="body{max-width:800px;margin:32px auto;padding:0 20px;font:16px/1.65 system-ui,sans-serif;color:#222}article{padding:16px 0;border-top:1px solid #ddd}h1,h2{line-height:1.4}h2{font-size:18px}img{max-width:100%;height:auto;vertical-align:middle}li{margin:.4em 0}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px}small{color:#666}@media print{article{break-inside:avoid}}";doc.head.append(style);
+      const h=doc.createElement("h1");h.textContent="智慧树 · 题目回顾";doc.body.append(h);
+      const info=doc.createElement("p");info.textContent="已导出 "+s.items.length+" / "+s.total+" 道题"+(s.items.length!==s.total?"（不完整）":"");doc.body.append(info);
+      const report={missing:0};
+      for (const {number,question:q} of s.items) {
+        const a=doc.createElement("article"), heading=doc.createElement("h2");
+        heading.textContent=number+". "+q.type;a.append(heading);
+        const stem=doc.createElement("div");await copyContent(q.content,stem,report);a.append(stem);
+        if (q.options.length) {
+          const list=doc.createElement("ol");list.type="A";
+          for (const o of q.options) {const li=doc.createElement("li");await copyContent(o.content,li,report);if(o.correct) li.append(doc.createTextNode("（正确）"));list.append(li);}
+          a.append(list);
+        }
+        if(q.answer || q.analysis) {
+          for(const [label,value] of [["答案",q.answer],["解析",q.analysis]]) if(value) {
+            const d=doc.createElement("div"),title=doc.createElement("strong");title.textContent=label+"：";d.append(title);await copyContent(value,d,report);a.append(d);
+          }
+        }
+        doc.body.append(a);
+      }
+      sync();
+      if (epoch!==exportEpoch || !session.snapshot().allowed) throw new Error("页面已切换，导出已取消");
+      if(report.missing) {const p=doc.createElement("p");p.textContent="注意：有 "+report.missing+" 张图片未能保存，已在原位置标记。";doc.body.prepend(p);}
+      const objectUrl=URL.createObjectURL(new Blob(["<!doctype html>\n"+doc.documentElement.outerHTML],{type:"text/html;charset=utf-8"}));
+      const link=document.createElement("a");link.href=objectUrl;link.download="zhihuishu-review-"+new Date().toISOString().slice(0,10)+".html";
+      document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(objectUrl),30000);
+      if(report.missing) alert("导出完成，但 "+report.missing+" 张图片未能保存。");
+    } catch(e) {alert("导出失败："+e.message);}
+    finally {busy=false;imageCache.clear();render();}
+  }
+  function mount() {
+    if (panel || !document.body) return;
+    panel=document.createElement("aside");panel.hidden=true;
+    panel.style.cssText="position:fixed;right:16px;bottom:16px;z-index:9999;background:#fff;color:#222;border:1px solid #ddd;border-radius:10px;padding:12px;width:190px;box-shadow:0 4px 16px #0002;font:14px/1.5 system-ui,sans-serif";
+    const label=document.createElement("strong");label.textContent="智慧树题目导出";
+    status=document.createElement("div");status.style.margin="8px 0";
+    button=document.createElement("button");button.type="button";button.style.cssText="width:100%;padding:7px;border:1px solid #bbb;border-radius:6px;background:#f6f6f6;color:#222;cursor:pointer";button.addEventListener("click",exportHtml);
+    panel.append(label,status,button);document.body.append(panel);render();
+  }
+  if(document.readyState==="loading") document.addEventListener("DOMContentLoaded",mount,{once:true});else mount();
+  setInterval(()=>{sync();render();},500);
+  addEventListener("pagehide",()=>{epoch++;session=createSession();render();});
+})(function createSession() {
+  let allowed=false, showAnswer=false, order=[], questions=new Map();
+  return {
+    accept(kind, data) {
+      if (!data || typeof data !== "object") return;
+      if (kind==="getExamTestUserInfo") {
+        allowed=typeof data.submitTime==="string" && !!data.submitTime.trim() &&
+          Number(data.isAllowShowDetail)===1;
+        showAnswer=allowed && Number(data.isLookAnswer)===1;
+        if (!allowed) { order=[]; questions.clear(); }
+        return;
+      }
+      if (!allowed) return;
+      if (kind==="getExamSheetInfo") {
+        const parts=data.partSheetVos;
+        if (!Array.isArray(parts)) return;
+        const next=parts.slice().sort((a,b)=>Number(a.sort)-Number(b.sort))
+          .flatMap(p=>Array.isArray(p.questionSheetVos)?p.questionSheetVos.slice().sort((a,b)=>Number(a.sort)-Number(b.sort)):[])
+          .map(q=>String(q.questionId));
+        if (!next.length || new Set(next).size!==next.length || next.includes("undefined") ||
+            Number(data.questionCount)!==next.length) {
+          order=[]; questions.clear(); return;
+        }
+        if (JSON.stringify(next)!==JSON.stringify(order)) questions.clear();
+        order=next;
+      } else if (kind==="getExamQuestionInfo") {
+        const id=String(data.id);
+        if (!order.includes(id) || typeof data.content!=="string") return;
+        const options=Array.isArray(data.optionVos)?data.optionVos.slice().sort((a,b)=>Number(a.sort)-Number(b.sort))
+          .map(o=>({content:typeof o.content==="string"?o.content:"",correct:showAnswer && (o.isCorrect===true || o.isCorrect===1)})):[];
+        questions.set(id,{type:String(data.questionTypeName||""),content:data.content,options,
+          answer:showAnswer && typeof data.result==="string"?data.result:"",
+          analysis:showAnswer && typeof data.analysisVo==="string"?data.analysisVo:""});
+      }
+    },
+    snapshot() {return {allowed,total:order.length,items:order.map((id,i)=>({number:i+1,question:questions.get(id)})).filter(x=>x.question)};}
+  };
+});
