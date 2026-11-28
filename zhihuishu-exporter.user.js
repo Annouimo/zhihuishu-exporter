@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         智慧树题目导出
 // @namespace    https://github.com/Annouimo/zhihuishu-exporter
-// @version      0.1.4
+// @version      0.1.5
 // @description  将当前知识点练习中正常加载且允许查看的题目导出为离线 HTML
 // @match        https://studentexamcomh5.zhihuishu.com/studentReviewTestOrExam/*
 // @run-at       document-start
@@ -20,10 +20,10 @@
     }
     if (!marker || !marker.isConnected) {
       marker=document.createElement("div");
-      marker.style.cssText="position:fixed;top:10px;right:10px;z-index:2147483647;background:#222;color:#fff;padding:12px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;white-space:pre-line;pointer-events:none";
+      marker.style.cssText="position:fixed;bottom:16px;right:16px;z-index:2147483647;background:#222;color:#fff;padding:12px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;white-space:pre-line;pointer-events:none";
       document.body.appendChild(marker);
     }
-    marker.textContent="导出器 v0.1.4\n"+stage;
+    marker.textContent="导出器 v0.1.5\n"+stage;
   }
   if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",bootStatus,{once:true});
   else bootStatus();
@@ -216,7 +216,7 @@
   function mount() {
     if (panel && panel.isConnected || !document.body) return;
     panel=document.createElement("aside");panel.dataset.zhsExporterPanel="true";panel.hidden=true;
-    panel.style.cssText="position:fixed;right:10px;top:10px;bottom:auto;z-index:2147483647;background:#fff;color:#222;border:1px solid #ddd;border-radius:10px;padding:12px;width:190px;box-shadow:0 4px 16px #0002;font:14px/1.5 system-ui,sans-serif";
+    panel.style.cssText="position:fixed;right:16px;bottom:16px;top:auto;z-index:2147483647;background:#fff;color:#222;border:1px solid #ddd;border-radius:10px;padding:12px;width:190px;box-shadow:0 4px 16px #0002;font:14px/1.5 system-ui,sans-serif";
     const label=document.createElement("strong");label.textContent="智慧树题目导出";
     topicLabel=document.createElement("div");topicLabel.style.cssText="font-size:12px;color:#666;margin-top:4px;overflow-wrap:anywhere";
     status=document.createElement("div");status.style.cssText="margin:8px 0;white-space:pre-line;overflow-wrap:anywhere";
