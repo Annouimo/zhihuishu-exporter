@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         智慧树题目导出
 // @namespace    https://github.com/Annouimo/zhihuishu-exporter
-// @version      0.1.5
-// @description  将当前知识点练习中正常加载且允许查看的题目导出为离线 HTML
+// @version      0.2.0
+// @description  将智慧树当前页面正常加载的题目导出为离线 HTML
 // @match        https://studentexamcomh5.zhihuishu.com/studentReviewTestOrExam/*
+// @match        https://examloop.zhihuishu.com/exam/*
 // @run-at       document-start
 // @grant        unsafeWindow
 // @grant        GM_xmlhttpRequest
@@ -23,7 +24,7 @@
       marker.style.cssText="position:fixed;bottom:16px;right:16px;z-index:2147483647;background:#222;color:#fff;padding:12px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;white-space:pre-line;pointer-events:none";
       document.body.appendChild(marker);
     }
-    marker.textContent="导出器 v0.1.5\n"+stage;
+    marker.textContent="导出器 v0.2.0\n"+stage;
   }
   if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",bootStatus,{once:true});
   else bootStatus();
@@ -33,9 +34,18 @@
 (function run(createSession) {
   "use strict";
   const page=unsafeWindow;
-  const host="studentexamtest.zhihuishu.com";
-  const endpoints=new Set(["getExamTestUserInfo","getExamSheetInfo","getExamQuestionInfo"]);
-  const review=()=>location.pathname.startsWith("/studentReviewTestOrExam/");
+  const examHost="studentexamtest.zhihuishu.com";
+  const taskHost="kg-ai-run.zhihuishu.com";
+  const endpoints=new Set(["getExamTestUserInfo","getExamSheetInfo","getAnswerSheetInformation","getExamQuestionInfo"]);
+  const examLoop=()=>location.hostname==="examloop.zhihuishu.com" && location.pathname.startsWith("/exam/");
+  const review=()=>examLoop() || (location.hostname==="studentexamcomh5.zhihuishu.com" && location.pathname.startsWith("/studentReviewTestOrExam/"));
+  function endpoint(url) {
+    const u=new URL(url,location.href), kind=u.pathname.split("/").pop();
+    if (u.protocol!=="https:") return null;
+    if (u.hostname===examHost && endpoints.has(kind)) return kind;
+    if (examLoop() && u.hostname===taskHost && u.pathname==="/run/gateway/t/tch/task/task-detail-by-testId") return kind;
+    return null;
+  }
   let route=location.href, session=createSession(), epoch=0, busy=false;
   let panel,status,button,topicLabel;
   let hookState="正在初始化", infoState="等待试卷信息";
@@ -45,6 +55,7 @@
     }
   }
   function topicName() {
+    if (examLoop()) return session.snapshot().title || "智慧树试卷";
     try {
       const encoded=location.pathname.split("/")[6];
       const decoded=JSON.parse(decodeURIComponent(atob(decodeURIComponent(encoded))));
@@ -72,22 +83,19 @@
     sync();
     if (epoch!==requestEpoch || !review()) return;
     try {
-      const u=new URL(url,location.href);
-      const kind=u.pathname.split("/").pop();
-      if (u.protocol!=="https:" || u.hostname!==host || !endpoints.has(kind)) return;
+      const kind=endpoint(url);
+      if (!kind) return;
       hookState="已收到目标接口响应";
       const response=typeof payload==="string"?JSON.parse(payload):payload;
       if (kind==="getExamTestUserInfo") {
         if (!response || response.code!==0 || !response.data) infoState="试卷信息响应异常";
         else {
           const d=response.data;
-          if (Number(d.isAllowShowDetail)!==1) infoState="未开放详情";
-          else if (typeof d.submitTime==="string" && d.submitTime.trim()) infoState="已提交回顾";
-          else if (Number(d.examType)===5) infoState="知识点练习（仅题干和选项）";
-          else infoState="非已确认的知识点练习";
+          if (typeof d.submitTime==="string" && d.submitTime.trim()) infoState="已提交回顾";
+          else infoState="等待题目索引";
         }
       }
-      if (response && response.code===0) session.accept(kind,response.data);
+      if (response && response.code===(kind==="task-detail-by-testId"?200:0)) session.accept(kind,response.data);
       render();
     } catch (_) { /* Ignore unexpected payloads without touching the site's request. */ }
   }
@@ -118,8 +126,7 @@
       const result=Reflect.apply(originalFetch,this,args);
       result.then(response=>{
         try {
-          const u=new URL(response.url);
-          if (response.ok && u.hostname===host && endpoints.has(u.pathname.split("/").pop())) {
+          if (response.ok && endpoint(response.url)) {
             response.clone().json().then(data=>observe(response.url,data,requestEpoch)).catch(()=>{});
           }
         } catch (_) {}
@@ -230,45 +237,59 @@
   setInterval(safeMount,500);
   addEventListener("pagehide",()=>{epoch++;session=createSession();render();});
 })(function createSession() {
-  let allowed=false, showAnswer=false, order=[], questions=new Map(), revision=0;
+  let showAnswer=false, order=[], questions=new Map(), revision=0, title="";
   return {
-    accept(kind, data) {
-      if (!data || typeof data !== "object") return;
-      if (kind==="getExamTestUserInfo") {
-        const submitted=typeof data.submitTime==="string" && !!data.submitTime.trim();
-        const practice=Number(data.examType)===5;
-        const nextAllowed=Number(data.isAllowShowDetail)===1 && (submitted || practice);
-        const nextShowAnswer=nextAllowed && submitted && Number(data.isLookAnswer)===1;
-        if (nextAllowed!==allowed || nextShowAnswer!==showAnswer) { revision++; questions.clear(); }
-        allowed=nextAllowed;
-        showAnswer=nextShowAnswer;
-        if (!allowed) { revision++; order=[]; questions.clear(); }
+    accept(kind,data) {
+      if (!data || typeof data!=="object") return;
+      if (kind==="task-detail-by-testId") {
+        const next=typeof data.taskName==="string"?data.taskName.trim():"";
+        if (next && next.length<=120 && !/[\u0000-\u001f\u007f]/.test(next) && next!==title) {
+          title=next; revision++;
+        }
         return;
       }
-      if (!allowed) return;
-      if (kind==="getExamSheetInfo") {
+      if (kind==="getExamTestUserInfo") {
+        const submitted=typeof data.submitTime==="string" && !!data.submitTime.trim();
+        const nextShowAnswer=submitted && Number(data.isAllowShowDetail)===1 && Number(data.isLookAnswer)===1;
+        if (nextShowAnswer!==showAnswer) revision++;
+        showAnswer=nextShowAnswer;
+        return;
+      }
+      if (kind==="getExamSheetInfo" || kind==="getAnswerSheetInformation") {
         const parts=data.partSheetVos;
         if (!Array.isArray(parts)) return;
         const next=parts.slice().sort((a,b)=>Number(a.sort)-Number(b.sort))
           .flatMap(p=>Array.isArray(p.questionSheetVos)?p.questionSheetVos.slice().sort((a,b)=>Number(a.sort)-Number(b.sort)):[])
-          .map(q=>String(q.questionId));
-        if (!next.length || new Set(next).size!==next.length || next.includes("undefined") ||
+          .map(q=>q.questionId==null?"":String(q.questionId));
+        if (!next.length || new Set(next).size!==next.length || next.includes("") ||
             Number(data.questionCount)!==next.length) {
           revision++; order=[]; questions.clear(); return;
         }
-        if (JSON.stringify(next)!==JSON.stringify(order)) { revision++; questions.clear(); }
+        if (JSON.stringify(next)!==JSON.stringify(order)) {
+          revision++;
+          if (order.length) questions.clear();
+          else for (const id of questions.keys()) if (!next.includes(id)) questions.delete(id);
+        }
         order=next;
       } else if (kind==="getExamQuestionInfo") {
+        if (data.id==null || typeof data.content!=="string") return;
         const id=String(data.id);
-        if (!order.includes(id) || typeof data.content!=="string") return;
+        if (order.length && !order.includes(id)) return;
         const options=Array.isArray(data.optionVos)?data.optionVos.slice().sort((a,b)=>Number(a.sort)-Number(b.sort))
-          .map(o=>({content:typeof o.content==="string"?o.content:"",correct:showAnswer && (o.isCorrect===true || o.isCorrect===1)})):[];
+          .map(o=>({content:typeof o.content==="string"?o.content:"",correct:o.isCorrect===true || o.isCorrect===1})):[];
         questions.set(id,{type:String(data.questionTypeName||""),content:data.content,options,
-          answer:showAnswer && typeof data.result==="string"?data.result:"",
-          analysis:showAnswer && typeof data.analysisVo==="string"?data.analysisVo:""});
+          answer:typeof data.result==="string"?data.result:"",
+          analysis:typeof data.analysisVo==="string"?data.analysisVo:""});
       }
     },
-    snapshot() {return {allowed,revision,total:order.length,items:order.map((id,i)=>({number:i+1,question:questions.get(id)})).filter(x=>x.question)};}
+    snapshot() {
+      return {allowed:order.length>0,revision,title,total:order.length,items:order.flatMap((id,i)=>{
+        const q=questions.get(id);
+        if (!q) return [];
+        return [{number:i+1,question:{...q,options:q.options.map(o=>({...o,correct:showAnswer && o.correct})),
+          answer:showAnswer?q.answer:"",analysis:showAnswer?q.analysis:""}}];
+      })};
+    }
   };
 });
     stage="主程序已初始化，等待面板挂载";
