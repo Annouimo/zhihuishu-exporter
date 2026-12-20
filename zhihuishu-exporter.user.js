@@ -1,14 +1,16 @@
 // ==UserScript==
 // @name         智慧树题目导出
 // @namespace    https://github.com/Annouimo/zhihuishu-exporter
-// @version      0.2.0
+// @version      0.3.0
 // @description  将智慧树当前页面正常加载的题目导出为离线 HTML
 // @match        https://studentexamcomh5.zhihuishu.com/studentReviewTestOrExam/*
 // @match        https://examloop.zhihuishu.com/exam/*
+// @match        https://onlineexamh5new.zhihuishu.com/stuExamWeb.html*
 // @run-at       document-start
 // @grant        unsafeWindow
 // @grant        GM_xmlhttpRequest
 // @connect      hike-export.oss-cn-hangzhou.aliyuncs.com
+// @connect      image.zhihuishu.com
 // ==/UserScript==
 
 (function bootstrap() {
@@ -24,7 +26,7 @@
       marker.style.cssText="position:fixed;bottom:16px;right:16px;z-index:2147483647;background:#222;color:#fff;padding:12px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;white-space:pre-line;pointer-events:none";
       document.body.appendChild(marker);
     }
-    marker.textContent="导出器 v0.2.0\n"+stage;
+    marker.textContent="导出器 v0.3.0\n"+stage;
   }
   if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",bootStatus,{once:true});
   else bootStatus();
@@ -38,16 +40,19 @@
   const taskHost="kg-ai-run.zhihuishu.com";
   const endpoints=new Set(["getExamTestUserInfo","getExamSheetInfo","getAnswerSheetInformation","getExamQuestionInfo"]);
   const examLoop=()=>location.hostname==="examloop.zhihuishu.com" && location.pathname.startsWith("/exam/");
-  const review=()=>examLoop() || (location.hostname==="studentexamcomh5.zhihuishu.com" && location.pathname.startsWith("/studentReviewTestOrExam/"));
+  const fullExam=()=>location.hostname==="onlineexamh5new.zhihuishu.com" && location.pathname==="/stuExamWeb.html";
+  const review=()=>fullExam() || examLoop() || (location.hostname==="studentexamcomh5.zhihuishu.com" && location.pathname.startsWith("/studentReviewTestOrExam/"));
   function endpoint(url) {
     const u=new URL(url,location.href), kind=u.pathname.split("/").pop();
     if (u.protocol!=="https:") return null;
+    if (fullExam()) return u.hostname==="taurusexam-api.zhihuishu.com" &&
+      u.pathname==="/taurusExam/gateway/t/v1/student/doExam"?"doExam":null;
     if (u.hostname===examHost && endpoints.has(kind)) return kind;
     if (examLoop() && u.hostname===taskHost && u.pathname==="/run/gateway/t/tch/task/task-detail-by-testId") return kind;
     return null;
   }
   let route=location.href, session=createSession(), epoch=0, busy=false;
-  let panel,status,button,topicLabel;
+  let panel,status,button,topicLabel, imageProgress="";
   let hookState="正在初始化", infoState="等待试卷信息";
   function sync() {
     if (route!==location.href) {
@@ -55,7 +60,7 @@
     }
   }
   function topicName() {
-    if (examLoop()) return session.snapshot().title || "智慧树试卷";
+    if (examLoop() || fullExam()) return session.snapshot().title || "智慧树试卷";
     try {
       const encoded=location.pathname.split("/")[6];
       const decoded=JSON.parse(decodeURIComponent(atob(decodeURIComponent(encoded))));
@@ -72,7 +77,7 @@
     const s=session.snapshot();
     panel.hidden=!review();
     topicLabel.textContent=topicName();
-    status.textContent=(s.allowed?"":(hookState==="初始化失败"?hookState:infoState)+"\n")+"已收集 "+s.items.length+" / "+(s.total||"—")+" 道题";
+    status.textContent=(s.allowed?"":(hookState==="初始化失败"?hookState:infoState)+"\n")+"已收集 "+s.items.length+" / "+(s.total||"—")+" 道题"+(busy && imageProgress?"\n"+imageProgress:"");
     button.disabled=busy || !s.allowed || !s.total || !s.items.length;
     button.textContent=busy?"正在导出…":"导出 HTML";
     button.style.background=button.disabled?"#f3f4f6":"#315bdc";
@@ -95,7 +100,10 @@
           else infoState="等待题目索引";
         }
       }
-      if (response && response.code===(kind==="task-detail-by-testId"?200:0)) session.accept(kind,response.data);
+      if (kind==="doExam") {
+        if (response && String(response.status)==="200") session.accept(kind,response.rt);
+        if (!session.snapshot().allowed) infoState="暂未收到可完整识别的试卷";
+      } else if (response && response.code===(kind==="task-detail-by-testId"?200:0)) session.accept(kind,response.data);
       render();
     } catch (_) { /* Ignore unexpected payloads without touching the site's request. */ }
   }
@@ -138,26 +146,79 @@
   } catch (_) { hookState="初始化失败"; }
   // All exported HTML is rebuilt with a small safe element allowlist.
   const tags=new Set("p div span br strong b em i u s sub sup ul ol li table thead tbody tr td th blockquote pre code h1 h2 h3 h4 hr".split(" "));
-  const imageHost="hike-export.oss-cn-hangzhou.aliyuncs.com";
+  const imageHosts=new Set(["hike-export.oss-cn-hangzhou.aliyuncs.com","image.zhihuishu.com"]);
   const imageCache=new Map();
-  function safeImage(src) {
-    if (/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(src)) return Promise.resolve(src);
-    let u;
-    try {u=new URL(src,location.href);} catch (_) {return Promise.resolve(null);}
-    if (u.protocol!=="https:" || u.hostname!==imageHost || u.username || u.password) return Promise.resolve(null);
-    if (!imageCache.has(u.href)) imageCache.set(u.href,new Promise(resolve=>{
+  function imageUrl(src) {
+    try {
+      const u=new URL(src,location.href);
+      if (u.protocol==="https:" && imageHosts.has(u.hostname) && !u.username && !u.password && !u.port) return u.href;
+    } catch (_) {}
+    return null;
+  }
+  // Some image responses have a generic Content-Type. Identify raster formats by their bytes.
+  function imageMime(bytes) {
+    const match=(offset,signature)=>signature.every((v,i)=>bytes[offset+i]===v);
+    if (match(0,[137,80,78,71,13,10,26,10])) return "image/png";
+    if (match(0,[255,216,255])) return "image/jpeg";
+    if (match(0,[71,73,70,56,55,97]) || match(0,[71,73,70,56,57,97])) return "image/gif";
+    if (match(0,[82,73,70,70]) && match(8,[87,69,66,80])) return "image/webp";
+    return null;
+  }
+  function downloadImage(url) {
+    return new Promise(resolve=>{
       try {
-        GM_xmlhttpRequest({method:"GET",url:u.href,anonymous:true,responseType:"blob",timeout:12000,
-          onload(r) {
-            if (r.status!==200 || !r.response || !/^image\/(?:png|jpeg|gif|webp)$/i.test(r.response.type) || r.response.size>10*1024*1024) return resolve(null);
-            try { if (new URL(r.finalUrl||u.href).hostname!==imageHost) return resolve(null); } catch (_) {return resolve(null);}
-            const reader=new FileReader();
-            reader.onload=()=>resolve(typeof reader.result==="string"?reader.result:null);
-            reader.onerror=()=>resolve(null); reader.readAsDataURL(r.response);
+        GM_xmlhttpRequest({method:"GET",url,anonymous:true,responseType:"blob",timeout:12000,
+          async onload(r) {
+            try {
+              if (r.status!==200 || !r.response || r.response.size>10*1024*1024 ||
+                  !imageUrl(r.finalUrl||url)) return resolve(null);
+              const mime=imageMime(new Uint8Array(await r.response.slice(0,12).arrayBuffer()));
+              if (!mime) return resolve(null);
+              const reader=new FileReader();
+              reader.onload=()=>resolve(typeof reader.result==="string"?reader.result:null);
+              reader.onerror=()=>resolve(null);
+              reader.onabort=()=>resolve(null);
+              reader.readAsDataURL(new Blob([r.response],{type:mime}));
+            } catch (_) {resolve(null);}
           },onerror:()=>resolve(null),ontimeout:()=>resolve(null),onabort:()=>resolve(null)});
       } catch (_) {resolve(null);}
+    });
+  }
+  function safeImage(src) {
+    if (/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(src)) return Promise.resolve(src);
+    const url=imageUrl(src);
+    if (!url) return Promise.resolve(null);
+    if (!imageCache.has(url)) imageCache.set(url,(async()=>await downloadImage(url) || await downloadImage(url))());
+    return imageCache.get(url);
+  }
+  const excludedTags=new Set("script style iframe object embed svg math form input button video audio link meta template".split(" "));
+  async function prepareImages(items, exportEpoch) {
+    const urls=new Set(), template=document.createElement("template");
+    for (const {question:q} of items) {
+      for (const html of [q.content,...q.options.map(o=>o.content),q.answer,q.analysis]) {
+        template.innerHTML=html;
+        for (const img of template.content.querySelectorAll("img[src]")) {
+          let excluded=false;
+          for (let p=img.parentElement;p;p=p.parentElement) if (excludedTags.has(p.localName)) {excluded=true;break;}
+          const url=imageUrl(img.getAttribute("src"));
+          if (!excluded && url) urls.add(url);
+        }
+      }
+    }
+    const queue=[...urls];
+    let next=0, done=0, failed=0;
+    function progress() {
+      imageProgress="图片 "+done+" / "+queue.length+(failed?"（失败 "+failed+"）":"");
+      render();
+    }
+    progress();
+    await Promise.all(Array.from({length:Math.min(6,queue.length)},async()=>{
+      while (next<queue.length && epoch===exportEpoch) {
+        if (!await safeImage(queue[next++])) failed++;
+        done++;progress();
+      }
     }));
-    return imageCache.get(u.href);
+    if (epoch!==exportEpoch) throw new Error("页面或试卷已切换，导出已取消");
   }
   async function copyContent(html, parent, report) {
     const template=document.createElement("template");
@@ -172,7 +233,7 @@
         const img=document.createElement("img");img.src=data;img.alt=node.getAttribute("alt")||"题目图片";
         target.append(img);return;
       }
-      if (["script","style","iframe","object","embed","svg","math","form","input","button","video","audio","link","meta","template"].includes(tag)) return;
+      if (excludedTags.has(tag)) return;
       const dest=tags.has(tag)?document.createElement(tag):target;
       if (dest!==target) target.append(dest);
       for (const child of node.childNodes) await copy(child,dest);
@@ -184,8 +245,9 @@
     if (busy || !review() || !s.allowed || !s.items.length) return;
     if (s.items.length!==s.total && !confirm("当前仅收集 "+s.items.length+"/"+s.total+" 道题，仍要导出？")) return;
     const topic=topicName();
-    busy=true;render();imageCache.clear();
+    busy=true;imageProgress="";render();imageCache.clear();
     try {
+      await prepareImages(s.items,exportEpoch);
       const doc=document.implementation.createHTMLDocument(topic);
       doc.documentElement.lang="zh-CN";
       const meta=doc.createElement("meta");meta.setAttribute("charset","utf-8");doc.head.prepend(meta);
@@ -194,7 +256,12 @@
       const h=doc.createElement("h1");h.textContent=topic;doc.body.append(h);
       const info=doc.createElement("p");info.textContent="已导出 "+s.items.length+" / "+s.total+" 道题"+(s.items.length!==s.total?"（不完整）":"");doc.body.append(info);
       const report={missing:0};
+      let previousGroup=null;
       for (const {number,question:q} of s.items) {
+        if(q.group && q.group!==previousGroup) {
+          const section=doc.createElement("h2");section.textContent=q.group;doc.body.append(section);
+          previousGroup=q.group;
+        }
         const a=doc.createElement("article"), heading=doc.createElement("h2");
         heading.textContent=number+". "+q.type;a.append(heading);
         const stem=doc.createElement("div");await copyContent(q.content,stem,report);a.append(stem);
@@ -218,7 +285,7 @@
       document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(objectUrl),30000);
       if(report.missing) alert("导出完成，但 "+report.missing+" 张图片未能保存。");
     } catch(e) {alert("导出失败："+e.message);}
-    finally {busy=false;imageCache.clear();render();}
+    finally {busy=false;imageProgress="";imageCache.clear();render();}
   }
   function mount() {
     if (panel && panel.isConnected || !document.body) return;
@@ -241,6 +308,35 @@
   return {
     accept(kind,data) {
       if (!data || typeof data!=="object") return;
+      if (kind==="doExam") {
+        // Only retain stems, options and grouping; never use personal answers or hidden results.
+        revision++; order=[]; questions.clear(); title=""; showAnswer=false;
+        const exam=data.examBase;
+        if (!exam || !Array.isArray(exam.workExamParts)) return;
+        const next=(typeof exam.name==="string"?exam.name.trim():"");
+        if (next && next.length<=120 && !/[\u0000-\u001f\u007f]/.test(next)) title=next;
+        const parsed=new Map(), ids=[];
+        if (exam.workExamParts.some(p=>!p || !Number.isFinite(Number(p.startSort)))) return;
+        const parts=exam.workExamParts.slice().sort((a,b)=>Number(a.startSort)-Number(b.startSort));
+        for (let i=0;i<parts.length;i++) {
+          const p=parts[i];
+          if (!p || !Array.isArray(p.questionDtos) || Number(p.questionCount)!==p.questionDtos.length) return;
+          const groupType=p.questionDtos[0]?.questionType?.name;
+          const group="第 "+(i+1)+" 部分"+(typeof groupType==="string"?" · "+groupType:"");
+          for (const q of p.questionDtos) {
+            if (!q || typeof q.eid!=="string" || !q.eid || parsed.has(q.eid) || typeof q.name!=="string" ||
+                (q.questionChildrens!=null && (!Array.isArray(q.questionChildrens) || q.questionChildrens.length))) return;
+            const options=Array.isArray(q.questionOptions)?q.questionOptions:[];
+            if (options.some(o=>!o || typeof o.content!=="string")) return;
+            ids.push(q.eid);
+            parsed.set(q.eid,{group,type:typeof q.questionType?.name==="string"?q.questionType.name:"",
+              content:q.name,options:options.map(o=>({content:o.content,correct:false})),answer:"",analysis:""});
+          }
+        }
+        if (!ids.length || Number(exam.problemNum)!==ids.length) return;
+        order=ids;questions=parsed;
+        return;
+      }
       if (kind==="task-detail-by-testId") {
         const next=typeof data.taskName==="string"?data.taskName.trim():"";
         if (next && next.length<=120 && !/[\u0000-\u001f\u007f]/.test(next) && next!==title) {
@@ -298,3 +394,4 @@
   }
   bootStatus();
 })();
+
